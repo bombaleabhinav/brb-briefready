@@ -179,6 +179,8 @@ export interface AnalysisMeta {
   fallbackReason?: string
   /** Quotes returned by the model that could not be found in the source text (dropped). */
   droppedQuotes?: number
+  /** Set on snapshots sent while the AI review is still being written (never stored). */
+  streaming?: boolean
 }
 
 export interface BriefProject {

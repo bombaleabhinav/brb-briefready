@@ -117,10 +117,26 @@ export function DemoChat({ onSignedIn, authRequest }: DemoChatProps) {
     setTurns((prev) => [...prev, { id: nextId.current++, role: 'client', text }])
     setThinking(true)
 
+    const id = nextId.current++
+    const title = sample?.title ?? 'Your client message'
+    /** Shows (or updates) the answer card: called for each streamed snapshot and the final answer. */
+    const show = (result: DemoAnalysis) => {
+      if (!mounted.current) return
+      const project = toDemoProject({ id: `demo-${id}`, title, originalText: text, analysis: result })
+      setTurns((prev) =>
+        prev.some((t) => t.id === id)
+          ? prev.map((t) => (t.id === id && t.role === 'clarifi' ? { ...t, project } : t))
+          : [...prev, { id, role: 'clarifi', project }],
+      )
+    }
+
     let analysis: DemoAnalysis | null = null
     let failure: DemoApiError | null = null
     try {
-      analysis = await analyzeDemo(text, sample ? { timeoutMs: SAMPLE_TIMEOUT_MS } : {})
+      analysis = await analyzeDemo(text, {
+        ...(sample ? { timeoutMs: SAMPLE_TIMEOUT_MS } : {}),
+        onPartial: show,
+      })
       // The rules fallback is weaker than a sample's hand-written answer.
       if (sample && analysis.analysisEngine !== 'ai') analysis = sample.analysis
     } catch (error) {
@@ -129,19 +145,13 @@ export function DemoChat({ onSignedIn, authRequest }: DemoChatProps) {
     }
     if (!mounted.current) return
 
-    const id = nextId.current++
     if (analysis) {
-      const project = toDemoProject({
-        id: `demo-${id}`,
-        title: sample?.title ?? 'Your client message',
-        originalText: text,
-        analysis,
-      })
-      setTurns((prev) => [...prev, { id, role: 'clarifi', project }])
+      show(analysis)
       scheduleNudge()
     } else {
       setTurns((prev) => [
-        ...prev,
+        // Drop a half-streamed answer: the error replaces it.
+        ...prev.filter((t) => t.id !== id),
         {
           id,
           role: 'error',
@@ -215,7 +225,8 @@ export function DemoChat({ onSignedIn, authRequest }: DemoChatProps) {
                 />
               ),
             )}
-            {thinking && <Thinking />}
+            {/* Until the first streamed snapshot lands as an answer card. */}
+            {thinking && turns.at(-1)?.role !== 'clarifi' && <Thinking />}
           </div>
         )}
       </main>

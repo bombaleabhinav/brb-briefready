@@ -11,6 +11,7 @@ import { ProjectTrackersSection } from '@/components/ProjectTrackersSection'
 import { SplitReviewStage } from '@/components/SplitReviewStage'
 import { fetchMe } from '@/lib/authApi'
 import * as api from '@/lib/briefsApi'
+import { toDemoProject } from '@/lib/demoApi'
 import { syncReviewItemMove, toggleTodoItem } from '@/lib/reviewMoves'
 import type { BriefProject } from '@/types/brief'
 
@@ -276,7 +277,11 @@ export function ExtensionPanel() {
     setEntries((prev) => prev.map((e) => (e.id === entryId ? { ...e, briefId, status: 'pending' } : e)))
     try {
       // Pass the title: otherwise a first analysis renames the brief "Untitled Client Brief".
-      const project = await api.analyzeBrief(briefId, { originalText: text, title })
+      const project = await api.analyzeBrief(briefId, { originalText: text, title }, (analysis) => {
+        // Show the review while the AI is still writing it; the saved brief replaces it at the end.
+        const partial = toDemoProject({ id: briefId, title, originalText: text, analysis })
+        setEntries((prev) => prev.map((e) => (e.id === entryId ? { ...e, briefId, status: 'done', project: partial } : e)))
+      })
       setEntries((prev) => prev.map((e) => (e.id === entryId ? { ...e, briefId, status: 'done', project } : e)))
     } catch (error) {
       // Keep the text on the draft brief so it can also be retried from the workspace.
@@ -433,7 +438,7 @@ export function ExtensionPanel() {
 function DoneEntry({
   entry,
   briefId,
-  onPatch,
+  onPatch: patch,
   onOpen,
 }: {
   entry: Entry & { status: 'done' }
@@ -442,6 +447,11 @@ function DoneEntry({
   onOpen: () => void
 }) {
   const { project } = entry
+  // Edits made while the AI is still writing would be overwritten by the final review.
+  const streaming = Boolean(project.analysisMeta.streaming)
+  const onPatch: typeof patch = (...args) => {
+    if (!streaming) patch(...args)
+  }
   return (
     <>
       <SplitReviewStage

@@ -37,12 +37,19 @@ interface BriefComposerProps {
   onUploadFiles: (files: File[]) => Promise<void>
   onRemoveAttachment: (attachmentId: string) => void
   /** Runs the analysis on the server; rejects on failure. */
-  onAnalyze: (payload: {
-    title: string
-    clientName: string
-    rawText: string
-    guided: GuidedAnswers
-  }) => Promise<BriefProject>
+  /**
+   * Runs the analysis. Calls `startReview` once, as soon as there is something to show (the
+   * first streamed snapshot, or the final result), with a getter for the newest version.
+   */
+  onAnalyze: (
+    payload: {
+      title: string
+      clientName: string
+      rawText: string
+      guided: GuidedAnswers
+    },
+    startReview: (current: () => BriefProject) => void,
+  ) => Promise<BriefProject>
   /** Called with the analysed brief once the page transition plays. */
   onAnalyzed: (project: BriefProject) => void
 }
@@ -99,8 +106,8 @@ export function BriefComposer({
    * The page warp, played after the analysis has come back (not on press): the page leans in,
    * the band crosses, and the review lands behind it.
    */
-  const turnToReview = (project: BriefProject) => {
-    const show = () => flushSync(() => onAnalyzed(project))
+  const turnToReview = (current: () => BriefProject) => {
+    const show = () => flushSync(() => onAnalyzed(current()))
     const button = submitRef.current?.querySelector('button')
     if (!button) return void show()
     const started = sweepPage({
@@ -168,14 +175,10 @@ export function BriefComposer({
       throw new Error('Uploads pending')
     }
     try {
-      const project = await onAnalyze({
-        title: title.trim(),
-        clientName: clientName.trim(),
-        rawText: text.trim(),
-        guided,
-      })
-      // Let the button show its success first, then warp to the review.
-      window.requestAnimationFrame(() => turnToReview(project))
+      // Warp to the review as soon as the first part of it streams in; it fills in live.
+      await onAnalyze({ title: title.trim(), clientName: clientName.trim(), rawText: text.trim(), guided }, (current) =>
+        window.requestAnimationFrame(() => turnToReview(current)),
+      )
     } catch (error) {
       toast.error('Analysis failed', {
         description: error instanceof Error ? error.message : 'Please try again.',

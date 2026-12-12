@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 
 import { GuidedAnswersSchema, jsonError, loadBrief, parseUuid, requireUser, toProject } from '@/lib/server/briefs'
+import { streamOrJson } from '@/lib/server/analysisStream'
 import { computeAnalysis, saveAnalysis } from '@/lib/server/runAnalysis'
 import { DEFAULT_GUIDED_ANSWERS } from '@/types/brief'
 
@@ -48,21 +49,24 @@ export async function POST(request: NextRequest, ctx: RouteContext<'/api/briefs/
     guided: parsed.data.guidedAnswers ?? { ...DEFAULT_GUIDED_ANSWERS, ...brief.guided_answers },
   }
 
-  try {
-    const result = await computeAnalysis({
-      supabase: auth.supabase,
-      userId: auth.userId,
-      brief,
-      round,
-      originalText: fields.originalText,
-      guided: fields.guided,
-    })
-    await saveAnalysis(auth.supabase, id, round, result, fields)
-  } catch (error) {
-    console.error('[api/briefs/:id/analyze] failed:', error)
-    return jsonError(500, 'analysis_failed', 'Could not analyse this brief. Please try again.')
-  }
+  return streamOrJson(request, async (onPartial) => {
+    try {
+      const result = await computeAnalysis({
+        supabase: auth.supabase,
+        userId: auth.userId,
+        brief,
+        round,
+        originalText: fields.originalText,
+        guided: fields.guided,
+        onPartial,
+      })
+      await saveAnalysis(auth.supabase, id, round, result, fields)
+    } catch (error) {
+      console.error('[api/briefs/:id/analyze] failed:', error)
+      return jsonError(500, 'analysis_failed', 'Could not analyse this brief. Please try again.')
+    }
 
-  const fresh = await loadBrief(auth.supabase, id)
-  return NextResponse.json({ brief: toProject(fresh!) })
+    const fresh = await loadBrief(auth.supabase, id)
+    return NextResponse.json({ brief: toProject(fresh!) })
+  })
 }

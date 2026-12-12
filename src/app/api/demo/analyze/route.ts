@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 import type { DemoAnalysis } from '@/lib/demoApi'
 import { analyzeBrief, type AnalyzeInput } from '@/lib/server/analysis/pipeline'
+import { analysisSnapshot, streamOrJson } from '@/lib/server/analysisStream'
 import { jsonError } from '@/lib/server/briefs'
 import { DEFAULT_GUIDED_ANSWERS } from '@/types/brief'
 
@@ -78,29 +79,24 @@ export async function POST(request: NextRequest) {
   const parsed = DemoBody.safeParse(body)
   if (!parsed.success) return jsonError(400, 'validation_failed', parsed.error.issues[0]?.message)
 
-  try {
-    const result = await analyzeBrief({
-      originalText: parsed.data.text,
-      followUps: [],
-      attachments: [],
-      guided: DEFAULT_GUIDED_ANSWERS,
-      profile: DEMO_PROFILE,
-      round: 0,
-    })
-    const analysis: DemoAnalysis = {
-      highlights: result.highlights,
-      reviewItems: result.reviewItems,
-      confirmedFacts: result.confirmedFacts,
-      todoItems: result.todoItems,
-      questions: result.questions,
-      draftIntro: result.draftIntro,
-      draftClosing: result.draftClosing,
-      analysisEngine: result.engine,
-      analysisMeta: result.meta,
+  return streamOrJson(request, async (onPartial) => {
+    try {
+      const result = await analyzeBrief(
+        {
+          originalText: parsed.data.text,
+          followUps: [],
+          attachments: [],
+          guided: DEFAULT_GUIDED_ANSWERS,
+          profile: DEMO_PROFILE,
+          round: 0,
+        },
+        onPartial,
+      )
+      const analysis: DemoAnalysis = analysisSnapshot(result)
+      return NextResponse.json({ analysis })
+    } catch (error) {
+      console.error('[api/demo/analyze] failed:', error)
+      return jsonError(500, 'analysis_failed', 'Could not review this message. Please try again.')
     }
-    return NextResponse.json({ analysis })
-  } catch (error) {
-    console.error('[api/demo/analyze] failed:', error)
-    return jsonError(500, 'analysis_failed', 'Could not review this message. Please try again.')
-  }
+  })
 }

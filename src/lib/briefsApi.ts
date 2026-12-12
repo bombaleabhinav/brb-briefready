@@ -1,6 +1,7 @@
 // Browser-side client for the briefs API (src/app/api/briefs/*). All calls are same-origin
 // and authenticated by the Supabase session cookie.
 
+import { isAnalysisStream, NDJSON, readAnalysisStream, type OnPartialAnalysis } from '@/lib/analysisStream'
 import { createClient } from '@/lib/supabase/client'
 import type { BriefAttachment, BriefProject, GuidedAnswers, TrackerFact } from '@/types/brief'
 
@@ -22,17 +23,38 @@ const FRIENDLY: Record<number, string> = {
   429: 'Too many requests. Please wait a moment and try again.',
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+function toApiError(status: number, data: Record<string, unknown>) {
+  const message =
+    (typeof data.message === 'string' && data.message) || FRIENDLY[status] || `Request failed (${status})`
+  return new ApiError(message, status, typeof data.error === 'string' ? data.error : undefined)
+}
+
+async function request<T>(path: string, init?: RequestInit, onPartial?: OnPartialAnalysis): Promise<T> {
   let res: Response
   try {
     res = await fetch(path, {
       ...init,
       credentials: 'same-origin',
       cache: 'no-store',
-      headers: init?.body ? { 'Content-Type': 'application/json', ...init.headers } : init?.headers,
+      headers: {
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        // Analysis routes then stream snapshots of the AI review while it is being written.
+        ...(onPartial ? { Accept: NDJSON } : {}),
+        ...(init?.headers as Record<string, string> | undefined),
+      },
     })
   } catch {
     throw new ApiError('Network error. Check your connection and try again.', 0)
+  }
+  if (onPartial && res.ok && isAnalysisStream(res)) {
+    let outcome
+    try {
+      outcome = await readAnalysisStream(res, onPartial)
+    } catch {
+      throw new ApiError('The connection dropped during the review. Please try again.', 0)
+    }
+    if (!outcome.ok) throw toApiError(outcome.status, outcome.body)
+    return outcome.body as T
   }
   const text = await res.text()
   let data: Record<string, unknown> = {}
@@ -41,11 +63,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     // non-JSON error page
   }
-  if (!res.ok) {
-    const message =
-      (typeof data.message === 'string' && data.message) || FRIENDLY[res.status] || `Request failed (${res.status})`
-    throw new ApiError(message, res.status, typeof data.error === 'string' ? data.error : undefined)
-  }
+  if (!res.ok) throw toApiError(res.status, data)
   return data as T
 }
 
@@ -96,17 +114,30 @@ export async function deleteBrief(id: string): Promise<void> {
 export async function analyzeBrief(
   id: string,
   body: { title?: string; clientName?: string; originalText: string; guidedAnswers?: GuidedAnswers },
+  /** Gets growing snapshots of the AI review while it is being written. */
+  onPartial?: OnPartialAnalysis,
 ): Promise<BriefProject> {
-  return (await request<{ brief: BriefProject }>(`/api/briefs/${id}/analyze`, { method: 'POST', body: JSON.stringify(body) }))
-    .brief
+  return (
+    await request<{ brief: BriefProject }>(
+      `/api/briefs/${id}/analyze`,
+      { method: 'POST', body: JSON.stringify(body) },
+      onPartial,
+    )
+  ).brief
 }
 
 export async function submitFollowUp(
   id: string,
   body: { replyText: string } | { submissionId: string },
+  /** Gets growing snapshots of the AI review while it is being written. */
+  onPartial?: OnPartialAnalysis,
 ): Promise<BriefProject> {
   return (
-    await request<{ brief: BriefProject }>(`/api/briefs/${id}/followups`, { method: 'POST', body: JSON.stringify(body) })
+    await request<{ brief: BriefProject }>(
+      `/api/briefs/${id}/followups`,
+      { method: 'POST', body: JSON.stringify(body) },
+      onPartial,
+    )
   ).brief
 }
 

@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 
 import { jsonError, loadBrief, parseUuid, requireUser, toProject } from '@/lib/server/briefs'
+import { streamOrJson } from '@/lib/server/analysisStream'
 import { computeAnalysis, saveAnalysis } from '@/lib/server/runAnalysis'
 
 export const maxDuration = 300
@@ -60,51 +61,54 @@ export async function POST(request: NextRequest, ctx: RouteContext<'/api/briefs/
     source = 'client_form'
   }
 
-  const openBefore = brief.todo_items.filter((t) => !t.done).length
+  return streamOrJson(request, async (onPartial) => {
+    const openBefore = brief.todo_items.filter((t) => !t.done).length
 
-  let result
-  try {
-    result = await computeAnalysis({
-      supabase: auth.supabase,
-      userId: auth.userId,
-      brief,
+    let result
+    try {
+      result = await computeAnalysis({
+        supabase: auth.supabase,
+        userId: auth.userId,
+        brief,
+        round,
+        newFollowUp: { round, text: replyText, source },
+        onPartial,
+      })
+    } catch (error) {
+      console.error('[api/briefs/:id/followups] analysis failed:', error)
+      return jsonError(500, 'analysis_failed', 'Could not process this reply. Please try again.')
+    }
+
+    const openAfter = result.todoItems.filter((t) => !t.done).length
+    const { error: insertError } = await auth.supabase.from('brief_followups').insert({
+      brief_id: id,
+      user_id: auth.userId,
       round,
-      newFollowUp: { round, text: replyText, source },
+      source,
+      reply_text: replyText,
+      resolved_count: Math.max(0, openBefore - openAfter),
+      summary_note: result.roundSummary.slice(0, 500),
     })
-  } catch (error) {
-    console.error('[api/briefs/:id/followups] analysis failed:', error)
-    return jsonError(500, 'analysis_failed', 'Could not process this reply. Please try again.')
-  }
+    if (insertError) {
+      // Unique (brief_id, round): another request already processed this round.
+      if (insertError.code === '23505') return jsonError(409, 'round_taken', 'This round was already processed.')
+      console.error('[api/briefs/:id/followups] insert failed:', insertError)
+      return jsonError(500, 'save_failed')
+    }
 
-  const openAfter = result.todoItems.filter((t) => !t.done).length
-  const { error: insertError } = await auth.supabase.from('brief_followups').insert({
-    brief_id: id,
-    user_id: auth.userId,
-    round,
-    source,
-    reply_text: replyText,
-    resolved_count: Math.max(0, openBefore - openAfter),
-    summary_note: result.roundSummary.slice(0, 500),
+    try {
+      await saveAnalysis(auth.supabase, id, round, result)
+    } catch (error) {
+      console.error('[api/briefs/:id/followups] save failed:', error)
+      await auth.supabase.from('brief_followups').delete().eq('brief_id', id).eq('round', round)
+      return jsonError(500, 'save_failed')
+    }
+
+    if (parsed.data.submissionId) {
+      await auth.supabase.from('form_submissions').update({ applied_round: round }).eq('id', parsed.data.submissionId)
+    }
+
+    const fresh = await loadBrief(auth.supabase, id)
+    return NextResponse.json({ brief: toProject(fresh!) })
   })
-  if (insertError) {
-    // Unique (brief_id, round): another request already processed this round.
-    if (insertError.code === '23505') return jsonError(409, 'round_taken', 'This round was already processed.')
-    console.error('[api/briefs/:id/followups] insert failed:', insertError)
-    return jsonError(500, 'save_failed')
-  }
-
-  try {
-    await saveAnalysis(auth.supabase, id, round, result)
-  } catch (error) {
-    console.error('[api/briefs/:id/followups] save failed:', error)
-    await auth.supabase.from('brief_followups').delete().eq('brief_id', id).eq('round', round)
-    return jsonError(500, 'save_failed')
-  }
-
-  if (parsed.data.submissionId) {
-    await auth.supabase.from('form_submissions').update({ applied_round: round }).eq('id', parsed.data.submissionId)
-  }
-
-  const fresh = await loadBrief(auth.supabase, id)
-  return NextResponse.json({ brief: toProject(fresh!) })
 }

@@ -18,6 +18,7 @@ import { TRACKER_CATEGORIES } from '@/types/brief'
 import { buildChecklist, type ChecklistItem } from './checklist'
 import { aiConfigured, chatJson } from './ai'
 import type { ChatMessage } from './openrouter'
+import { parsePartialObject } from './partialJson'
 import { dedupeBy, describePrepass, runPrepass } from './prepass'
 import { verifyQuote, type QuoteSource } from './quotes'
 
@@ -201,6 +202,16 @@ function buildPrompt(input: AnalyzeInput, sources: QuoteSource[], checklist: Che
 // Assembly (shared by AI and rules modes)
 // ---------------------------------------------------------------------------
 
+/** Short, stable hash (FNV-1a) used to build content-based ids. */
+function hashKey(key: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(36)
+}
+
 class Builder {
   highlights: TextHighlight[] = []
   reviewItems: ReviewItem[] = []
@@ -209,13 +220,20 @@ class Builder {
   questions: DraftQuestion[] = []
   /** Spans already used as confirmed quotes, per source, to avoid duplicates. */
   private spans: { source: string; start: number; end: number }[] = []
-  private n = 0
+  private usedIds = new Set<string>()
 
   constructor(private readonly round: 0 | 1 | 2) {}
 
-  private id(prefix: string) {
-    this.n += 1
-    return `${prefix}-${this.round}-${this.n}`
+  /**
+   * An id derived from the item's content, not its position, so the same card keeps its id
+   * across the snapshots of a streamed review (cards are keyed by id in the UI).
+   */
+  private id(prefix: string, key: string) {
+    const base = `${prefix}-${this.round}-${hashKey(key)}`
+    let id = base
+    for (let n = 2; this.usedIds.has(id); n++) id = `${base}-${n}`
+    this.usedIds.add(id)
+    return id
   }
 
   private highlight(
@@ -225,7 +243,7 @@ class Builder {
     reason: string,
   ) {
     if (q.source.id !== 'original') return
-    this.highlights.push({ id: this.id('hl'), start: q.start, end: q.end, text: q.text, status, reviewId, reason })
+    this.highlights.push({ id: this.id('hl', `${status}:${q.start}:${q.end}`), start: q.start, end: q.end, text: q.text, status, reviewId, reason })
   }
 
   /** True if this span overlaps a quote already confirmed. */
@@ -241,8 +259,9 @@ class Builder {
   }) {
     if (this.overlaps(params.quote.source.id, params.quote.start, params.quote.end)) return
     this.spans.push({ source: params.quote.source.id, start: params.quote.start, end: params.quote.end })
-    const reviewId = this.id('rev')
-    const factId = this.id('fact')
+    const key = `c:${params.title}:${params.quote.text}`
+    const reviewId = this.id('rev', key)
+    const factId = this.id('fact', key)
     const sourceNote = params.quote.source.id === 'original' ? '' : ` (from ${params.quote.source.label})`
     this.reviewItems.push({
       id: reviewId,
@@ -274,8 +293,9 @@ class Builder {
     priority: 'high' | 'medium' | 'low'
     quote: { start: number; end: number; text: string; source: QuoteSource }
   }) {
-    const reviewId = this.id('rev')
-    const todoId = this.id('todo')
+    const key = `u:${params.title}:${params.quote.text}`
+    const reviewId = this.id('rev', key)
+    const todoId = this.id('todo', key)
     const questionId = this.question(
       params.question,
       params.priority,
@@ -315,8 +335,9 @@ class Builder {
     question: string
     priority: 'high' | 'medium' | 'low'
   }) {
-    const reviewId = this.id('rev')
-    const todoId = this.id('todo')
+    const key = `m:${params.title}`
+    const reviewId = this.id('rev', key)
+    const todoId = this.id('todo', key)
     const questionId = this.question(params.question, params.priority, `Missing: ${params.title}`, params.category)
     this.reviewItems.push({
       id: reviewId,
@@ -341,7 +362,7 @@ class Builder {
   }
 
   fact(fact: Omit<TrackerFact, 'id'>) {
-    this.confirmedFacts.push({ id: this.id('fact'), ...fact })
+    this.confirmedFacts.push({ id: this.id('fact', `f:${fact.label}:${fact.detail}`), ...fact })
   }
 
   /** Adds a question (deduplicated) and returns its id, or undefined when the text is empty. */
@@ -355,7 +376,7 @@ class Builder {
     if (!question) return undefined
     const existing = this.questions.find((q) => q.question.toLowerCase() === question.toLowerCase())
     if (existing) return existing.id
-    const id = this.id('q')
+    const id = this.id('q', question.toLowerCase())
     this.questions.push({ id, priority, question, reason, included: true, category })
     return id
   }
@@ -552,6 +573,8 @@ function assembleFromModel(
   input: AnalyzeInput,
   sources: QuoteSource[],
   checklist: ChecklistItem[],
+  /** A snapshot of an answer still being streamed: leave out checklist keys not reached yet. */
+  partial = false,
 ) {
   const b = new Builder(input.round)
   let dropped = 0
@@ -568,6 +591,7 @@ function assembleFromModel(
   const byKey = new Map(out.checklist.map((c) => [c.key, c]))
   for (const item of checklist) {
     const entry = byKey.get(item.key)
+    if (partial && !entry) continue
     const q = entry?.status === 'confirmed' ? verifyQuote(sources, entry.quote) : null
     if (entry?.status === 'confirmed' && !q) dropped++
     if (q) {
@@ -630,7 +654,50 @@ function assembleFromModel(
   }
 }
 
-async function loadModelOutput(input: AnalyzeInput, sources: QuoteSource[], checklist: ChecklistItem[]) {
+/** Called with a growing snapshot of the AI review while the model is still writing it. */
+export type OnPartial = (partial: AnalyzeOutput) => void
+
+const EMPTY_OUTPUT: ModelOutput = {
+  confirmed: [],
+  unclear: [],
+  checklist: [],
+  other_missing: [],
+  draft_intro: '',
+  draft_closing: '',
+  round_summary: '',
+}
+
+/** Turns streamed model text into review snapshots, one per newly finished card. */
+function partialEmitter(
+  input: AnalyzeInput,
+  sources: QuoteSource[],
+  checklist: ChecklistItem[],
+  onPartial: OnPartial,
+): (textSoFar: string) => void {
+  let lastCut = ''
+  return (text) => {
+    const obj = parsePartialObject(text)
+    if (!obj) return
+    const key = JSON.stringify(obj)
+    if (key === lastCut) return
+    lastCut = key
+    const parsed = ModelOutput.safeParse({ ...EMPTY_OUTPUT, ...obj })
+    if (!parsed.success) return
+    try {
+      const { dropped, ...rest } = assembleFromModel(parsed.data, input, sources, checklist, true)
+      onPartial({ ...rest, engine: 'ai', meta: { droppedQuotes: dropped, streaming: true } })
+    } catch (error) {
+      console.warn('[analysis] skipped a partial snapshot:', error)
+    }
+  }
+}
+
+async function loadModelOutput(
+  input: AnalyzeInput,
+  sources: QuoteSource[],
+  checklist: ChecklistItem[],
+  onPartial?: OnPartial,
+) {
   const messages = buildPrompt(input, sources, checklist)
   const schema = jsonSchema(checklist.map((c) => c.key))
   let lastError: unknown
@@ -640,7 +707,8 @@ async function loadModelOutput(input: AnalyzeInput, sources: QuoteSource[], chec
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0 && Date.now() - started > 150_000) break
     try {
-      const { json, model } = await chatJson({ messages, schemaName: 'brief_review', schema })
+      const onText = onPartial ? partialEmitter(input, sources, checklist, onPartial) : undefined
+      const { json, model } = await chatJson({ messages, schemaName: 'brief_review', schema }, onText)
       const parsed = ModelOutput.safeParse(json)
       if (parsed.success) return { output: parsed.data, model }
       lastError = new Error(`Model output did not match the schema: ${parsed.error.issues[0]?.message ?? ''}`)
@@ -658,13 +726,17 @@ async function loadModelOutput(input: AnalyzeInput, sources: QuoteSource[], chec
 // Entry point
 // ---------------------------------------------------------------------------
 
-export async function analyzeBrief(input: AnalyzeInput): Promise<AnalyzeOutput> {
+/**
+ * Review a brief. With `onPartial`, the AI review is streamed: `onPartial` gets a growing
+ * snapshot each time the model finishes a card, before the final result is returned.
+ */
+export async function analyzeBrief(input: AnalyzeInput, onPartial?: OnPartial): Promise<AnalyzeOutput> {
   const sources = buildSources(input)
   const checklist = buildChecklist(input.profile.services, input.profile.discipline)
 
   if (aiConfigured()) {
     try {
-      const { output, model } = await loadModelOutput(input, sources, checklist)
+      const { output, model } = await loadModelOutput(input, sources, checklist, onPartial)
       const result = assembleFromModel(output, input, sources, checklist)
       const { dropped, ...rest } = result
       return { ...rest, engine: 'ai', meta: { model, droppedQuotes: dropped } }

@@ -2,7 +2,7 @@ import 'server-only'
 
 import { DEFAULT_GUIDED_ANSWERS, type GuidedAnswers } from '@/types/brief'
 
-import { analyzeBrief, type AnalysisAttachment, type AnalyzeOutput } from './analysis/pipeline'
+import { analyzeBrief, type AnalysisAttachment, type AnalyzeOutput, type OnPartial } from './analysis/pipeline'
 import { ATTACHMENT_BUCKET, MAX_IMAGE_BYTES_FOR_MODEL } from './attachments'
 import { loadFreelancer, type BriefRow, type Supabase } from './briefs'
 
@@ -54,6 +54,8 @@ export async function computeAnalysis(params: {
   originalText?: string
   guided?: GuidedAnswers
   newFollowUp?: { round: 1 | 2; text: string; source: 'freelancer' | 'client_form' }
+  /** Streams growing snapshots of the AI review while it is being written. */
+  onPartial?: OnPartial
 }): Promise<AnalyzeOutput> {
   const { supabase, userId, brief, round } = params
 
@@ -86,7 +88,7 @@ export async function computeAnalysis(params: {
     profile,
     round,
     previousTodos: brief.stage === 'split-review' ? brief.todo_items : undefined,
-  })
+  }, params.onPartial)
 }
 
 /** Store an analysis result on the brief. */

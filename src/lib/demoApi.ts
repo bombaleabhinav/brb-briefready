@@ -2,6 +2,13 @@
 // /api/demo/analyze route (the same AI pipeline as a signed-in brief, unsaved);
 // the fixed samples in src/lib/demoSamples.ts are the fallback when that call fails.
 
+import {
+  isAnalysisStream,
+  NDJSON,
+  readAnalysisStream,
+  type AnalysisFields,
+  type OnPartialAnalysis,
+} from '@/lib/analysisStream'
 import { DEFAULT_GUIDED_ANSWERS, type BriefProject } from '@/types/brief'
 
 export class DemoApiError extends Error {
@@ -16,49 +23,50 @@ export class DemoApiError extends Error {
 
 /**
  * Runs the real analysis on a client message without an account. Nothing is saved.
+ * `onPartial` gets growing snapshots of the AI review while it is written (streamed).
  * `timeoutMs` gives up early (status 408), for callers that have a fallback answer.
  */
-export async function analyzeDemo(text: string, options: { timeoutMs?: number } = {}): Promise<DemoAnalysis> {
-  let res: Response
+export async function analyzeDemo(
+  text: string,
+  options: { timeoutMs?: number; onPartial?: OnPartialAnalysis } = {},
+): Promise<DemoAnalysis> {
+  const { onPartial } = options
+  let data: { analysis?: DemoAnalysis; message?: string } = {}
+  let status: number
   try {
-    res = await fetch('/api/demo/analyze', {
+    const res = await fetch('/api/demo/analyze', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(onPartial ? { Accept: NDJSON } : {}) },
       body: JSON.stringify({ text }),
       cache: 'no-store',
       ...(options.timeoutMs ? { signal: AbortSignal.timeout(options.timeoutMs) } : {}),
     })
+    status = res.status
+    if (onPartial && res.ok && isAnalysisStream(res)) {
+      const outcome = await readAnalysisStream(res, onPartial)
+      data = outcome.body
+      if (!outcome.ok) status = outcome.status
+    } else {
+      try {
+        data = await res.json()
+      } catch {
+        // non-JSON error page
+      }
+    }
   } catch (error) {
     if (error instanceof DOMException && error.name === 'TimeoutError') {
       throw new DemoApiError('The review took too long. Please try again.', 408)
     }
     throw new DemoApiError('Network error. Check your connection and try again.', 0)
   }
-  let data: { analysis?: DemoAnalysis; message?: string } = {}
-  try {
-    data = await res.json()
-  } catch {
-    // non-JSON error page
-  }
-  if (!res.ok || !data.analysis) {
-    throw new DemoApiError(data.message || `Request failed (${res.status})`, res.status)
+  if (status >= 400 || status === 0 || !data.analysis) {
+    throw new DemoApiError(data.message || `Request failed (${status})`, status)
   }
   return data.analysis
 }
 
 /** The analysis part of a brief: everything the review board, draft and trackers read. */
-export type DemoAnalysis = Pick<
-  BriefProject,
-  | 'highlights'
-  | 'reviewItems'
-  | 'confirmedFacts'
-  | 'todoItems'
-  | 'questions'
-  | 'draftIntro'
-  | 'draftClosing'
-  | 'analysisEngine'
-  | 'analysisMeta'
->
+export type DemoAnalysis = AnalysisFields
 
 /** A throwaway, unsaved brief around a demo analysis, so the workspace components can render it. */
 export function toDemoProject(params: {

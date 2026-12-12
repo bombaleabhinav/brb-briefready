@@ -403,7 +403,11 @@ export function App() {
       try {
         const remote = await api.listBriefSummaries()
         const localIds = new Set(projectsRef.current.map((p) => p.id))
-        const busy = (id: string) => pendingPatches.current.has(id) || savingIds.current.has(id)
+        const busy = (id: string) =>
+          pendingPatches.current.has(id) ||
+          savingIds.current.has(id) ||
+          // A review still streaming in hasn't been saved yet: don't swap it for the stored copy.
+          Boolean(projectsRef.current.find((p) => p.id === id)?.analysisMeta.streaming)
         const changed = remote.filter(
           (r) =>
             !localIds.has(r.id) ||
@@ -463,6 +467,11 @@ export function App() {
   }
 
   const patchProject = (id: string, local: Partial<BriefProject>, remote: BriefPatch, immediate = false) => {
+    // Edits made while the AI is still writing would be overwritten by the final review.
+    if (projects.find((p) => p.id === id)?.analysisMeta.streaming) {
+      toast.info('One moment: the AI is still writing this review.')
+      return
+    }
     setProjects((prev) =>
       prev.map((p) => (p.id === id ? { ...p, ...local, updatedAt: new Date().toISOString() } : p)),
     )
@@ -574,13 +583,64 @@ export function App() {
     if (await handleNewBrief()) scheduleTutorial()
   }
 
-  const handleAnalyzeBrief = (payload: { title: string; clientName: string; rawText: string; guided: GuidedAnswers }) =>
-    api.analyzeBrief(activeProject.id, {
-      title: payload.title,
+  /**
+   * First analysis from the composer. The AI review streams in: on the first snapshot,
+   * `startReview` plays the transition to the review board, which then fills in live.
+   * `startReview` gets a getter for the newest snapshot, read when the transition swaps views.
+   */
+  const handleAnalyzeBrief = async (
+    payload: { title: string; clientName: string; rawText: string; guided: GuidedAnswers },
+    startReview: (current: () => BriefProject) => void,
+  ) => {
+    const before = activeProject
+    const base: BriefProject = {
+      ...before,
+      title: payload.title || (before.stage === 'composer' ? 'Untitled Client Brief' : before.title),
       clientName: payload.clientName,
       originalText: payload.rawText,
       guidedAnswers: payload.guided,
-    })
+      stage: 'split-review',
+    }
+    let latest = base
+    let requested = false
+    let shown = false
+    let failed = false
+    const current = () => {
+      if (failed) return before
+      shown = true
+      return latest
+    }
+    const update = (next: BriefProject) => {
+      latest = next
+      if (shown) replaceProject(next)
+      else if (!requested) {
+        requested = true
+        startReview(current)
+      }
+    }
+    try {
+      const project = await api.analyzeBrief(
+        before.id,
+        {
+          title: payload.title,
+          clientName: payload.clientName,
+          originalText: payload.rawText,
+          guidedAnswers: payload.guided,
+        },
+        (analysis) => update({ ...base, ...analysis }),
+      )
+      const wasShown = shown
+      update(project)
+      // Otherwise handleAnalyzed shows the notice once the transition lands.
+      if (wasShown) showEngineNotice(project)
+      return project
+    } catch (error) {
+      // Back to the composer if a half-streamed review was already on screen.
+      failed = true
+      if (shown) replaceProject(before)
+      throw error
+    }
+  }
 
   const showEngineNotice = (project: BriefProject) => {
     if (project.analysisEngine === 'rules') {
@@ -601,19 +661,32 @@ export function App() {
   const handleReanalyzeOriginal = async (nextText: string) => {
     const id = activeProject.id
     await flushPatch(id)
+    const before = activeProject
     const pending = toast.loading('Re-auditing the brief…')
-    try {
-      const project = await api.analyzeBrief(id, {
-        originalText: nextText,
-        guidedAnswers: activeProject.guidedAnswers,
-      })
+    let started = false
+    const start = () => {
+      if (started) return
+      started = true
       toast.dismiss(pending)
-      replaceProject(project)
       setSplitPulseKey((k) => k + 1)
+    }
+    try {
+      const project = await api.analyzeBrief(
+        id,
+        { originalText: nextText, guidedAnswers: before.guidedAnswers },
+        // Streamed snapshots of the new review fill the board in as they arrive.
+        (analysis) => {
+          start()
+          replaceProject({ ...before, originalText: nextText, ...analysis })
+        },
+      )
+      start()
+      replaceProject(project)
       toast.success('Brief re-audited with the updated wording')
       showEngineNotice(project)
     } catch (error) {
       toast.dismiss(pending)
+      if (started) replaceProject(before)
       toast.error(errorMessage(error, 'Could not re-audit the brief'))
     }
   }
@@ -632,9 +705,22 @@ export function App() {
   const handleSubmitFollowUp = async (body: { replyText: string } | { submissionId: string }) => {
     const id = activeProject.id
     await flushPatch(id)
-    const project = await api.submitFollowUp(id, body)
+    const before = activeProject
+    let started = false
+    let project: BriefProject
+    try {
+      project = await api.submitFollowUp(id, body, (analysis) => {
+        // Streamed snapshots of the updated review fill the board in as they arrive.
+        if (!started) setSplitPulseKey((k) => k + 1)
+        started = true
+        replaceProject({ ...before, ...analysis })
+      })
+    } catch (error) {
+      if (started) replaceProject(before)
+      throw error
+    }
     replaceProject(project)
-    setSplitPulseKey((k) => k + 1)
+    if (!started) setSplitPulseKey((k) => k + 1)
     toast.success(`Follow-up round ${project.iteration}/2 applied`, {
       description: project.followUps.at(-1)?.summaryNote || 'Brief context, trackers and questions updated.',
     })
