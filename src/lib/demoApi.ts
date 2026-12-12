@@ -1,5 +1,5 @@
 // Shared types and helpers for the landing-page demo chat. Answers come from the public
-// /api/demo/analyze route (the same OpenRouter pipeline as a signed-in brief, unsaved);
+// /api/demo/analyze route (the same AI pipeline as a signed-in brief, unsaved);
 // the fixed samples in src/lib/demoSamples.ts are the fallback when that call fails.
 
 import { DEFAULT_GUIDED_ANSWERS, type BriefProject } from '@/types/brief'

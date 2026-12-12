@@ -32,7 +32,7 @@ const DEMO_PROFILE: AnalyzeInput['profile'] = {
   tone: 'Warm',
 }
 
-// Best-effort per-IP limit so the public endpoint can't drain the OpenRouter key. It lives in
+// Best-effort per-IP limit so the public endpoint can't drain the AI keys. It lives in
 // this server instance's memory, so on serverless it limits per warm instance, not globally.
 const WINDOW_MS = 10 * 60 * 1000
 const MAX_PER_WINDOW = 8

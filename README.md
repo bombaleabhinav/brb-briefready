@@ -19,7 +19,8 @@ No account needed to try it. Paste a client message on the home page or pick one
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 [![Supabase](https://img.shields.io/badge/Supabase-Postgres_%2B_Auth-3FCF8E?logo=supabase&logoColor=white)](https://supabase.com/)
-[![OpenRouter](https://img.shields.io/badge/AI-OpenRouter-6566F1)](https://openrouter.ai/)
+[![ASI:One](https://img.shields.io/badge/AI-ASI%3AOne-1F2937)](https://asi1.ai/)
+[![OpenRouter](https://img.shields.io/badge/AI_fallback-OpenRouter-6566F1)](https://openrouter.ai/)
 [![Vercel](https://img.shields.io/badge/Hosted_on-Vercel-000000?logo=vercel&logoColor=white)](https://clarifi.cv/)
 
 <img src="docs/screenshots/review-board.jpg" alt="Clarifi review board: the client's original message with stated phrases highlighted green and vague phrases amber, above Confirmed, Unclear and Missing columns" width="100%" />
@@ -203,7 +204,7 @@ The extension is a small Manifest V3 wrapper in [`chrome-extension/`](chrome-ext
 flowchart LR
     A[Client message<br/>+ attachments] --> B[Rules pre-pass<br/>vague words, dates,<br/>money, counts]
     P[Freelancer profile<br/>services and tone] --> C[Scope checklist<br/>decisions this project<br/>must settle]
-    B --> D[AI review via OpenRouter<br/>JSON-schema output]
+    B --> D[AI review via ASI:One<br/>OpenRouter fallback<br/>JSON-schema output]
     C --> D
     D --> E{Every quote found<br/>word for word?}
     E -- yes --> F[Confirmed / Unclear<br/>with evidence]
@@ -216,7 +217,7 @@ flowchart LR
 
 1. **Pre-pass.** Fast rules flag vague wording ("modern", "ASAP", "simple") and pick out concrete values such as dates, prices and counts.
 2. **Scope checklist.** Based on the freelancer's services, Clarifi builds the list of decisions the project needs: deliverables, deadline, budget, content ownership, revisions and sign-off, platform and so on.
-3. **AI review.** A model on OpenRouter reads the message and returns strictly typed JSON. It sorts each point into Confirmed or Unclear with a verbatim quote, and resolves every checklist item. [Zod](https://zod.dev/) rejects any malformed output.
+3. **AI review.** ASI:One (falling back to a model on OpenRouter) reads the message and returns strictly typed JSON. It sorts each point into Confirmed or Unclear with a verbatim quote, and resolves every checklist item. [Zod](https://zod.dev/) rejects any malformed output.
 4. **Quote verification.** The server checks each quote against the client's text. Anything it can't find is discarded, and any checklist item without a verified quote becomes **Missing / To be confirmed**.
 5. **Fallback.** If the AI is unavailable, the same pipeline runs on rules alone, and the interface says so.
 
@@ -230,7 +231,7 @@ flowchart LR
 | Interface | **React 19**, Motion, Hugeicons | Review board, editable brief, client questionnaire |
 | Language | **TypeScript** | Typed end to end |
 | Styling | **Tailwind CSS 4** + custom Liquid Glass components | Consistent light and dark themes |
-| AI | **OpenRouter** (NVIDIA Nemotron 3.5 Super VL) | Structured JSON extraction, vision for image attachments |
+| AI | **ASI:One** (`asi1`), with **OpenRouter** (NVIDIA Nemotron 3.5 Super VL) as fallback | Structured JSON extraction, vision for image attachments |
 | Validation | **Zod** | Rejects malformed AI output and API input |
 | Data and auth | **Supabase** | Postgres, Google / GitHub / email sign-in, file storage, row-level security |
 | Hosting | **Vercel** | Live deployment from GitHub |
@@ -243,7 +244,7 @@ flowchart LR
 - **Your data stays yours.** Every table uses Postgres row-level security, so a signed-in user can only read and change their own briefs. Attachments live in a private storage bucket.
 - **Client links expose only open questions.** The public form goes through two narrowly scoped database functions. It never reads the briefs table directly, and the freelancer can close a link at any time.
 - **The demo is not stored.** Messages pasted on the home page are analysed and discarded. The demo is rate-limited to protect the service.
-- **AI processing.** Client messages are sent to OpenRouter to be analysed. Don't paste anything you aren't comfortable sharing with a third-party AI provider.
+- **AI processing.** Client messages are sent to ASI:One (or OpenRouter, if ASI:One is unavailable) to be analysed. Don't paste anything you aren't comfortable sharing with a third-party AI provider.
 - **AI can be wrong.** Quote verification stops the AI from inventing confirmed facts, but it can still misjudge what is vague or missing. Clarifi drafts; the freelancer decides. Always review before sending.
 - **Development disclosure.** The project was scaffolded with `create-next-app` and uses the Supabase CLI for migrations. AI coding assistants were used during development.
 

@@ -16,7 +16,8 @@ import type {
 import { TRACKER_CATEGORIES } from '@/types/brief'
 
 import { buildChecklist, type ChecklistItem } from './checklist'
-import { chatJson, openRouterConfigured, type ChatMessage } from './openrouter'
+import { aiConfigured, chatJson } from './ai'
+import type { ChatMessage } from './openrouter'
 import { dedupeBy, describePrepass, runPrepass } from './prepass'
 import { verifyQuote, type QuoteSource } from './quotes'
 
@@ -633,8 +634,11 @@ async function loadModelOutput(input: AnalyzeInput, sources: QuoteSource[], chec
   const messages = buildPrompt(input, sources, checklist)
   const schema = jsonSchema(checklist.map((c) => c.key))
   let lastError: unknown
-  // One retry: free model endpoints occasionally return malformed output.
+  const started = Date.now()
+  // One retry: model endpoints occasionally return malformed output. Skip it when the first
+  // attempt (possibly ASI:One timing out, then OpenRouter) already used half the route's budget.
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0 && Date.now() - started > 150_000) break
     try {
       const { json, model } = await chatJson({ messages, schemaName: 'brief_review', schema })
       const parsed = ModelOutput.safeParse(json)
@@ -658,7 +662,7 @@ export async function analyzeBrief(input: AnalyzeInput): Promise<AnalyzeOutput> 
   const sources = buildSources(input)
   const checklist = buildChecklist(input.profile.services, input.profile.discipline)
 
-  if (openRouterConfigured()) {
+  if (aiConfigured()) {
     try {
       const { output, model } = await loadModelOutput(input, sources, checklist)
       const result = assembleFromModel(output, input, sources, checklist)
@@ -681,6 +685,6 @@ export async function analyzeBrief(input: AnalyzeInput): Promise<AnalyzeOutput> 
     ...rules,
     roundSummary: input.round === 0 ? 'Initial analysis.' : 'Applied the new client details.',
     engine: 'rules',
-    meta: { fallbackReason: 'OPENROUTER_API_KEY is not configured' },
+    meta: { fallbackReason: 'No AI key configured (ASI1_API_KEY or OPENROUTER_API_KEY)' },
   }
 }

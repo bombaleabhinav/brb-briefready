@@ -50,7 +50,7 @@ function markNudgeSeen() {
 
 /**
  * Landing page: a ChatGPT-style chat. Anyone can paste a client message (or tap one of three
- * samples) and it runs through the same OpenRouter analysis as the workspace, unsaved. The answer
+ * samples) and it runs through the same AI analysis as the workspace, unsaved. The answer
  * is the workspace's own review (board, draft, trackers), editable locally. If the model call
  * fails, a sample falls back to its hand-written answer.
  */
